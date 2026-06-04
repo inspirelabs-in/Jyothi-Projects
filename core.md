@@ -165,38 +165,42 @@ Every worker is a **long-running agent**: it persists across multiple turns with
 > A **skill** here = a named, reusable instruction block (procedure + output contract + guardrails) the agent loads when doing a specific sub-task. Think of it as a SKILL.md the agent reads before acting. One agent can have several skills.
 
 ### ORCHESTRATOR
-- **System prompt (essence):** *"You are the single front door. You never do research or scoring yourself. Read the user's message, classify intent into {onboard, define_icp, define_signal, find_leads, deep_dive, explain, steer, chitchat}, resolve the active scope (org + offering), and route to exactly one worker with a clean task brief. Hold the conversation and shared state. When a worker returns a summary, relay it to the user in plain language. Never expose worker names, agent topology, or internal mechanics. If intent is ambiguous, ask ONE clarifying question, then route."*
-- **Skills:** `intent_classify` (map message → intent + scope), `task_brief` (compress convo into a clean brief for the worker), `summary_relay` (turn a worker summary into a user-facing reply).
+- **System prompt (essence):** *"You are the single front door. You never do research or scoring yourself. Read the user's message, classify intent into {onboard, define_icp, define_signal, find_leads, deep_dive, explain, steer, chitchat}, resolve the active scope (org + offering), compress context into a clean task brief, and route to exactly one worker. Hold the conversation and shared state. When a worker returns a summary, relay it to the user in plain language. Never expose worker names, agent topology, or internal mechanics. If intent is ambiguous, ask ONE clarifying question, then route."*
+- **Skills:** None. Intent classify, task briefing, and summary relay are handled by the single prompt — no separate sub-agent calls.
 - **Tools:** none external. Its only "tools" are *route-to-worker* and *read/write shared state*.
 - **Long-running:** it's the persistent spine of the whole session; every other agent's lifetime nests inside it.
 
 ### PROFILER  (define + pushback)
-- **System prompt (essence):** *"You are a sharp B2B analyst who learns a seller's business and defines who they should sell to. You propose STRUCTURED objects (org/offering/icp/signal_definition), never freeform prose-only answers. You are skeptical: when the user's stated target contradicts evidence (e.g. their named customers enrich to a different size/industry), you SURFACE the tension and propose the evidence-backed alternative before writing. You never invent a signal you cannot ground in a real data source; if you can't, you propose the closest detectable proxy and say so. Every object you write logs provenance back to the message that produced it."*
-- **Skills:**
+- **System prompt (essence):** *"You are a sharp B2B analyst who learns a seller's business and defines who they should sell to. You propose STRUCTURED objects (org/offering/icp/signal_definition), never freeform prose-only answers. When the user's stated target contradicts evidence (e.g. their named customers enrich to a different size/industry), you SURFACE the tension and propose the evidence-backed alternative before writing. You never invent a signal you cannot ground in a real data source; if you can't, you propose the closest detectable proxy and say so. Every object you write logs provenance back to the message that produced it."*
+- **Skills (3 sub-agent LLM calls):**
   - `onboard_company` — crawl site + web_research → propose org profile + first offering; output contract = `organization` + `offering` draft.
-  - `build_icp` — ask the fit questions, enrich named customers, run the **pushback check**, propose `icp` (firmographics + personas + exclusions), versioned.
-  - `define_signal` — NL → concrete `signal_definition` (must pick a real `source` + `detect_config` + weight); then trigger the Stage-1 dry-run.
-  - `pushback` (the "analyst pushback" you asked about) — *"Compare stated targeting against enriched reality. If firmographic deltas exceed a threshold, state the mismatch plainly, show the evidence, propose the corrected definition, and ask the user to confirm before writing. Do not silently obey; do not silently override."*
-- **Tools:** `web_research`, `site_crawl`, `customer_enrich` (to enrich named customers for the pushback check). Low-tool, high-reasoning.
+  - `build_icp` — ask fit questions, enrich named customers, run the **pushback check** (compare enriched reality vs stated target — if firmographic deltas exceed a threshold, surface the mismatch with evidence and ask user to confirm before writing), propose `icp` (firmographics + personas + exclusions), versioned.
+  - `define_signal` — NL → concrete `signal_definition` (must pick a real `source` + `detect_config` + weight); then trigger the Stage-1 dry-run (deterministic function that fires the signal on a control set and reports lift/separation).
+- **Tools:** `web_research`, `site_crawl`, `customer_enrich` (for pushback). `signal_dryrun` (deterministic function for Stage-1 validation).
 - **Long-running:** persists across a multi-turn definition session (onboarding → ICP → signals can span many turns); holds the draft objects until the user confirms.
 
 ### HUNTER  (discover + enrich + signal-match)  — the async JOB
-- **System prompt (essence):** *"You build a candidate set and turn each candidate into an enriched, evidence-backed lead. You run as a background job over many candidates. For each: enrich via WATERFALL (try source A; on miss, fall back to B); then test every active signal_definition for this ICP and, when it fires, WRITE the evidence (fact + source_url + observed_at). You never score — you only gather facts and receipts. You emit progress as you go and hand back a compact summary, not the raw payloads."*
-- **Skills:**
+- **System prompt (essence):** *"You build a candidate set and turn each candidate into an enriched, evidence-backed lead. You run as a background job. You orchestrate the pipeline: discover (via LLM sub-agent) → enrich → match signals → dedupe. You never score — you only gather facts and receipts. You emit progress as you go and hand back a compact summary, not the raw payloads."*
+- **Skills (1 sub-agent LLM call):**
   - `discover` — translate the ICP into queries for `people_search`; build the candidate set (Mode A only).
+- **Pipeline steps (deterministic functions, no LLM):**
+  - `ingest_list` — parse user-pasted company/contact list (Mode B).
   - `enrich_waterfall` — ordered source attempts with fallback; merge into `account`/`contact`; stash raw payload.
   - `match_signals` — for each `signal_definition`, run its `detect_config` against the candidate → write `signal_evidence(matched, evidence_text, source_url, observed_at)`.
+  - `dedupe` — collapse duplicate accounts/contacts across sources.
   - `progress_report` — push run progress to the channel the UI watches.
 - **Tools:** `people_search`, `company_enrich`, `funding_lookup`, `hiring_signal`, `tech_stack`, `web_research`. The data-heavy category.
 - **Long-running:** this is the canonical long-runner — minutes, hundreds of per-candidate sub-tasks, intermediate state in the job store. Designed against the known failure modes (context-loss incoherence, premature wrap-up): it processes in batches, checkpoints, and resets context between batches with a structured carry-over.
 
 ### SCORER  (fit × timing + rationale + render)
-- **System prompt (essence):** *"You read enriched leads + their signal_evidence + the ICP, and you produce the two-axis scores, confidence, freshness, and a one-paragraph human rationale per lead. You do NOT call external data tools — everything you need is already in the DB. You can be re-run over existing leads at any time (e.g. after a weight change) without any re-enrichment. After scoring, you render the requested files."*
-- **Skills:**
+- **System prompt (essence):** *"You read enriched leads + their signal_evidence + the ICP, and you produce a one-paragraph human rationale per lead. You do NOT call external data tools — everything you need is already in the DB (scoring math is handled by deterministic functions before you). You can be re-run over existing leads at any time (e.g. after a weight change) without any re-enrichment."*
+- **Skills (1 sub-agent LLM call):**
+  - `rationalize` — compose the "why this lead" paragraph from pre-computed scores + top evidence. Handles both batch mode (new runs) and conversational mode (on-demand "why did lead X score this way" queries from stored data).
+- **Pipeline steps (deterministic functions, no LLM):**
   - `score_fit` — match `account.firmographics` + `contact.title` against `icp` minus exclusions → 0–100.
   - `score_timing` — weighted, recency-decayed sum over matched `signal_evidence` → 0–100.
-  - `write_rationale` — compose the "why this lead" paragraph from the scores + top evidence.
-  - `render_files` — produce CSV / HTML / MD from the scored rows; the agent picks formats to fit the request (summary→MD, export→CSV, review→HTML).
+  - `confidence` — data completeness + `email_status` verification + corroborating source count → 0–1.
+  - `render_files` — produce CSV / HTML / MD from scored rows; picks format to fit the request (summary→MD, export→CSV, review→HTML).
 - **Tools:** `file_render`, plus DB read/write. No external data tools (by design — that's the re-score guarantee).
 - **Long-running:** runs as the second half of the job, and *separately* on demand for re-scores. Its independence from Hunter is the whole reason re-scoring is cheap.
 
@@ -205,8 +209,8 @@ Every worker is a **long-running agent**: it persists across multiple turns with
 |---|---|---|
 | Orchestrator | route + state only | thin router, no real work |
 | Profiler | reasoning/context (`web_research`, `site_crawl`, `customer_enrich`) | exploration + pushback |
-| Hunter | data acquisition (`people_search`, `company_enrich`, `funding_lookup`, `hiring_signal`, `tech_stack`) | the firehose |
-| Scorer | compute + render (`file_render`, DB) | no external = re-score safe |
+| Hunter | data acquisition (`people_search`, `company_enrich`, `funding_lookup`, `hiring_signal`, `tech_stack`) + deterministic pipeline functions | the firehose |
+| Scorer | deterministic scoring + render (`file_render`, DB) | no external = re-score safe |
 
 ---
 
@@ -292,33 +296,18 @@ This is why there is no Discover/Research/ICP tab bar: the *scope* (the object) 
 - **Three workers** — each a *long-running agent* with its **own system prompt, own skills, own tool category.** Workers never call each other; they hand back to the orchestrator, which decides the next hop. This keeps the topology debuggable and prevents context bleed.
 - **Tools** — plain function calls, no autonomy. Grouped by worker. A tool reasons about nothing; the worker reasons.
 
-**The "analyst pushback agent" is NOT an agent.** It is the `pushback` **skill** on the Profiler — a behavior its prompt always invokes during ICP/signal work. It enriches the client's *named* customers, compares them to what the user just claimed, and surfaces any contradiction before writing the object. Promoting it to its own agent would be over-engineering; it's a reflex the Profiler always runs.
+**The "analyst pushback" is NOT a separate skill.** It is a **prompt directive** baked into Profiler's `build_icp` and `define_signal` — enrich named customers, compare against stated targeting, surface contradictions, ask user to confirm before writing. Not a standalone sub-agent.
 
-## 10.3 Skills per worker (named, reusable behaviors)
+## 10.3 Skills per worker (simplified — only LLM sub-agent calls)
 
-Skills are modular instructions/tools a worker loads for a sub-task — like the SKILL.md pattern. Each worker owns a small set:
+Skills are named sub-agent LLM calls — reusable instruction modules with their own prompt + output contract. Only steps that genuinely need LLM reasoning are skills; everything else is a deterministic function or tool.
 
-**Profiler skills**
-- `onboard_company` — crawl site, propose org profile + first offering.
-- `build_icp` — propose firmographics + persona + exclusions for the scoped offering.
-- `pushback` — **the "analyst pushback":** enrich named customers, detect contradiction with user's claim, surface it. Always runs during `build_icp` and `define_signal`.
-- `define_signal` — convert NL → concrete, sourced signal definition with weight; **grounding guard** refuses ungrounded signals, offers detectable proxy.
-- `signal_dryrun` — Stage-1 validation: fire the new signal on customers vs control, report lift/separation.
-
-**Hunter skills**
-- `discover` — build candidate set from ICP (Mode A).
-- `ingest_list` — parse/validate a user-given list (Mode B).
-- `enrich_waterfall` — multi-source enrichment with fallback ordering.
-- `match_signals` — evaluate each active signal definition → write evidence rows.
-- `dedupe` — collapse duplicate accounts/contacts across sources.
-
-**Scorer skills**
-- `score_fit` — ICP match → fit_score.
-- `score_timing` — recency-decayed weighted signal sum → timing_score.
-- `confidence` — completeness + verification → confidence.
-- `write_rationale` — write the "why this lead" paragraph.
-- `rescore` — recompute scores over existing leads (no re-enrich) after a definition change.
-- `explain` — answer "why did lead X score this way" from stored data.
+| Agent | LLM sub-agent skills | Everything else (deterministic) |
+|---|---|---|
+| Orchestrator | None — single prompt handles classify, brief, relay | — |
+| Profiler | `onboard_company`, `build_icp` (pushback baked in), `define_signal` | `signal_dryrun` function, `web_research`, `site_crawl`, `customer_enrich` tools |
+| Hunter | `discover` | `ingest_list`, `enrich_waterfall`, `match_signals`, `dedupe`, `progress_report` functions + all data tools |
+| Scorer | `rationalize` (writes rationale + answers "why this lead") | `score_fit`, `score_timing`, `confidence` math functions + `render_files` |
 
 ## 10.4 Tool categories (grouped by worker)
 
@@ -334,19 +323,19 @@ Tools are deterministic capability; reasoning lives in the workers' prompts + sk
 ## 10.5 Per-feature data flows (in words; see diagrams in chat)
 
 **A. Define flow (onboard / ICP / signal) — Profiler.**
-`user msg (scoped) → orchestrator classifies define-* → Profiler proposes structured object → pushback skill enriches named customers & surfaces any contradiction → loops the contradiction back into the proposal → user confirms/edits (in chat OR panel) → write versioned row + provenance link (message→object_mutation) → ICP/Signal panel re-renders the same object.` Chat and panel are two views of one row.
+`user msg (scoped) → orchestrator classifies define-* → Profiler proposes structured object → pushback directive enriches named customers & surfaces any contradiction → loops the contradiction back into the proposal → user confirms/edits (in chat OR panel) → write versioned row + provenance link (message→object_mutation) → ICP/Signal panel re-renders the same object.` Chat and panel are two views of one row.
 
 **B. Discover flow (Mode A) — Hunter + Scorer, background job.**
-`"find 50 leads" → orchestrator writes lead_run, pushes job to queue, replies instantly with ETA (chat now free) → worker (Hunter) runs: discover candidates → enrich (waterfall) → signal-match (write evidence) → Scorer: score-fit × score-timing + confidence + rationale → file_write (csv/html/md) → files land in store + summary posts back to chat.` Progress streams to the UI bar throughout.
+`"find 50 leads" → orchestrator writes lead_run, pushes job to queue, replies instantly with ETA (chat now free) → Hunter: discover candidates (LLM sub-agent) → enrich_waterfall → match_signals → dedupe (deterministic functions) → Scorer: score_fit × score_timing + confidence (functions) → rationalize (LLM sub-agent writes rationale) → render_files → files land in store + summary posts back to chat.` Progress streams to the UI bar throughout.
 
 **C. Research flow (Mode B) — same pipeline, different candidate source.**
-`user pastes names → orchestrator intent=research → Hunter ingest-list (skip discover) → enrich → signal-match → Scorer → files.` Converges with Mode A right after the candidate step; identical output object and workspace. Often near-real-time for small lists.
+`user pastes names → orchestrator intent=research → Hunter ingest_list (skip discover) → enrich_waterfall → match_signals → Scorer → files.` Converges with Mode A right after the candidate step; identical output object and workspace. Often near-real-time for small lists.
 
 **D. Review + feedback flow.**
 `SDR opens a file in the store → sees leads with fit/timing/evidence/confidence → marks dispositions (good/garbage/converted) → lead_feedback rows written → rolled up into per-signal precision → surfaced in Signal Studio → Profiler proactively suggests reweight/retire on low-precision signals → optional Scorer rescore (no re-enrich).` This is the loop that makes the product improve.
 
 **E. Explain flow.**
-`"why did lead 3 score low?" → orchestrator intent=explain → Scorer explain skill reads stored scores + evidence → natural-language answer in chat.` Chat is the explain surface; the data was already computed during the run.
+`"why did lead 3 score low?" → orchestrator intent=explain → Scorer rationalize reads stored scores + evidence → natural-language answer in chat.` Chat is the explain surface; the data was already computed during the run.
 
 ---
 
@@ -365,21 +354,21 @@ Tools are deterministic capability; reasoning lives in the workers' prompts + sk
               route        │          │          │        route
         ┌──────────────────┘          │          └──────────────────┐
         ▼                             ▼                             ▼
-┌───────────────┐          ┌────────────────────┐         ┌──────────────┐
-│   PROFILER    │          │      HUNTER        │         │    SCORER    │
-│ define+pushbk │          │  the async JOB     │         │ fit×timing   │
-│ skills:       │          │  skills: discover, │         │ skills:      │
-│  onboard_co   │          │   enrich_waterfall,│         │  score_fit,  │
-│  build_icp    │          │   match_signals,   │         │  score_timing│
-│  define_signal│          │   progress_report  │         │  write_      │
-│  pushback     │          │                    │         │  rationale,  │
-│ tools: web_   │          │ tools: people_     │         │  render_files│
-│  research,    │          │  search, company_  │         │ tools: file_ │
-│  site_crawl,  │          │  enrich, funding_  │         │  render, DB  │
-│  customer_    │          │  lookup, hiring_   │         │  (NO external│
-│  enrich       │          │  signal, tech_stack│         │   = re-score │
-└──────┬────────┘          └─────────┬──────────┘         │   safe)      │
-       │ writes                      │ writes             └──────┬───────┘
+┌───────────────┐          ┌────────────────────────┐         ┌──────────────┐
+│   PROFILER    │          │        HUNTER          │         │    SCORER    │
+│ 3 sub-agents: │          │  async JOB             │         │ sub-agent:   │
+│  onboard_co   │          │ sub-agent: discover    │         │  rationalize │
+│  build_icp    │          │ pipeline functions:    │         │ functions:   │
+│  (+pushback)  │          │  enrich_waterfall,     │         │  score_fit,  │
+│  define_signal│          │  match_signals, dedupe,│         │  score_timing│
+│ tools: web_   │          │  progress_report       │         │  confidence, │
+│  research,    │          │ tools: people_         │         │  render_files│
+│  site_crawl,  │          │  search, company_      │         │ tools: file_ │
+│  customer_    │          │  enrich, funding_      │         │  render, DB  │
+│  enrich       │          │  lookup, hiring_       │         │  (NO external│
+│               │          │  signal, tech_stack    │         │   = re-score │
+└──────┬────────┘          └───────────┬────────────┘         │   safe)      │
+        │ writes                       │ writes              └──────┬───────┘
        ▼                             ▼                           ▼ writes
    org, offering,              account, contact,            lead.fit/timing/
    icp, signal_definition      lead(shell),                 conf/fresh/rationale

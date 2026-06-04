@@ -25,27 +25,32 @@ Everything here is concrete enough to start building. Postgres-flavored SQL, a s
                ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │ ORCHESTRATOR (LLM, single front door · long-running spine)          │
-│  - intent classify + silent route   skills: intent_classify,        │
-│  - owns conversation, shared state            task_brief,           │
-│  - relays worker summaries                    summary_relay         │
+│  - intent classify + silent route   no separate skills —            │
+│  - owns conversation, shared state   everything in one prompt:      │
+│  - relays worker summaries           classify → brief → route → relay│
 └───┬───────────────────┬───────────────────────┬────────────────────┘
     ▼                   ▼                       ▼
-┌──────────────┐  ┌──────────────────┐  ┌──────────────────┐
-│ PROFILER     │  │   HUNTER         │  │  SCORER          │
-│ (LLM, long-  │  │ (LLM + JOB,      │  │ (LLM, long-run + │
-│  running)    │  │  long-running)   │  │  on-demand)      │
-│ skills:      │  │ skills: discover,│  │ skills:score_fit,│
-│  onboard_co, │  │  enrich_waterfall│  │  score_timing,   │
-│  build_icp,  │  │  match_signals,  │  │  write_rationale,│
-│  define_sig, │  │  progress_report │  │  render_files    │
-│  pushback    │  │                  │  │                  │
-└────┬─────────┘  └──────┬───────────┘  └─────┬────────────┘
-     │ writes            │ async job          │ writes scores +
-     │ org/offering/     │ (queue/worker)     │ RENDERS files
-     │ icp/signal_def    │ writes account/    │
-     │                   │ contact/lead/      │
-     │                   │ signal_evidence    │
-     ▼                   ▼                     ▼
+┌──────────────┐  ┌────────────────────────┐  ┌──────────────────┐
+│ PROFILER     │  │        HUNTER          │  │      SCORER      │
+│ (LLM, long-  │  │ (LLM + JOB, long-run)  │  │ (LLM + functions,│
+│  running)    │  │ sub-agent: discover    │  │  long-run + on-  │
+│ 3 sub-agents:│  │ pipeline:              │  │  demand)         │
+│  onboard_co, │  │  enrich_waterfall,     │  │ sub-agent:       │
+│  build_icp   │  │  match_signals,        │  │  rationalize     │
+│  (+pushback),│  │  dedupe, progress      │  │ functions:       │
+│  define_sig  │  │ tools: people_search,  │  │  score_fit,      │
+│ tools: web_  │  │  company_enrich,       │  │  score_timing,   │
+│  research,   │  │  funding_lookup,       │  │  confidence,     │
+│  site_crawl, │  │  hiring_signal,        │  │  render_files    │
+│  customer_   │  │  tech_stack            │  │ tools: file_     │
+│  enrich      │  │                        │  │  render, DB      │
+└─────┬────────┘  └─────────┬──────────────┘  └────────┬─────────┘
+      │ writes              │ async job                 │ writes scores +
+      │ org/offering/       │ (queue/worker)            │ RENDERS files
+      │ icp/signal_def      │ writes account/           │
+      │                     │ contact/lead/             │
+      │                     │ signal_evidence           │
+      ▼                     ▼                           ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │ TOOLS (plain function calls, no autonomy) — by category             │
 │  Profiler: web_research · site_crawl · customer_enrich              │

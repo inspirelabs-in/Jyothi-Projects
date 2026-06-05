@@ -11,3 +11,6 @@ Why this approach: Current players create a database on who are there, their det
 
 So, by capturing the most digital footprint of the client, which can be used in creating/spawing agents!
 
+### Scoring approach
+- Data from DB + math-logic prompt → LLM returns score + reasoning in one response, no separate math functions or rationalize sub-agent.
+

@@ -32,18 +32,18 @@ Everything here is concrete enough to start building. Postgres-flavored SQL, a s
     ▼                   ▼                       ▼
 ┌──────────────┐  ┌────────────────────────┐  ┌──────────────────┐
 │ PROFILER     │  │        HUNTER          │  │      SCORER      │
-│ (LLM, long-  │  │ (LLM + JOB, long-run)  │  │ (LLM + functions,│
+│ (LLM, long-  │  │ (LLM + JOB, long-run)  │  │ (LLM + prompt,   │
 │  running)    │  │ sub-agent: discover    │  │  long-run + on-  │
 │ 3 sub-agents:│  │ pipeline:              │  │  demand)         │
-│  onboard_co, │  │  enrich_waterfall,     │  │ sub-agent:       │
-│  build_icp   │  │  match_signals,        │  │  rationalize     │
-│  (+pushback),│  │  dedupe, progress      │  │ functions:       │
-│  define_sig  │  │ tools: people_search,  │  │  score_fit,      │
-│ tools: web_  │  │  company_enrich,       │  │  score_timing,   │
-│  research,   │  │  funding_lookup,       │  │  confidence,     │
-│  site_crawl, │  │  hiring_signal,        │  │  render_files    │
-│  customer_   │  │  tech_stack            │  │ tools: file_     │
-│  enrich      │  │                        │  │  render, DB      │
+│  onboard_co, │  │  enrich_waterfall,     │  │ DB data + math   │
+│  build_icp   │  │  match_signals,        │  │  prompt → LLM    │
+│  (+pushback),│  │  dedupe, progress      │  │  returns score   │
+│  define_sig  │  │ tools: people_search,  │  │  + reasoning     │
+│ tools: web_  │  │  company_enrich,       │  │ tools: file_     │
+│  research,   │  │  funding_lookup,       │  │  render, DB read │
+│  site_crawl, │  │  hiring_signal,        │  │  (math logic     │
+│  customer_   │  │  tech_stack            │  │  embedded in     │
+│  enrich      │  │                        │  │  LLM prompt)     │
 └─────┬────────┘  └─────────┬──────────────┘  └────────┬─────────┘
       │ writes              │ async job                 │ writes scores +
       │ org/offering/       │ (queue/worker)            │ RENDERS files
@@ -284,6 +284,8 @@ create table object_mutation (
 ```
 
 ### How scoring reads the schema
+The Scorer fetches DB data and sends it with the math logic embedded in the LLM prompt. The LLM returns both computed scores and natural-language reasoning in one response — no separate math functions or rationalize sub-agent.
+
 - **Fit score** = how well `account.firmographics` + `contact.title` match `icp.firmographics`/`personas` (minus `exclusions`). Pure ICP match.
 - **Timing score** = weighted sum over `signal_evidence` where `matched=true`, using each `signal_definition.weight`, decayed by `observed_at` recency.
 - **Confidence** = data completeness + `email_status` verification + number of corroborating sources.

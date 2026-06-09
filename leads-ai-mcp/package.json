@@ -1,0 +1,26 @@
+{
+  "name": "leads-ai-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "build": "tsc",
+    "meta-ads": "tsx src/meta-ads.ts --output outputs",
+    "meta-ads:headed": "tsx src/meta-ads.ts --headed --output outputs",
+    "meta-ads:test": "tsx src/meta-ads.ts --cats Flight,Fashion --per-run=1 --max-ads=5 --output outputs",
+    "meta-ads:estimate": "tsx src/meta-ads.ts --estimate"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.9.0",
+    "dns2": "^3.0.0",
+    "express": "^4.21.0",
+    "p-limit": "^7.3.0",
+    "playwright": "^1.60.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.2",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  }
+}

@@ -342,15 +342,43 @@ export const extractAdCards = async (options: {
           const endDate = endDateMatch?.[1]?.trim()
 
           // ── Platforms ──────────────────────────────────────────────────
-          // Platform icons carry an aria-label (e.g. "Facebook", "Instagram").
-          // Collect those, normalise to upper-case, dedupe.
+          // Platform icons are CSS sprite-mask <div>s — no text, no aria-label.
+          // The "Platforms" label's next sibling is the icon row. The icon
+          // COUNT is always reliable; NAMES come from a baked mask-position-Y
+          // → name lookup, verified live by hovering each icon's tooltip.
+          // An unknown Y is still counted (so platform_count never lies) but
+          // left unnamed, degrading gracefully if Facebook reshuffles the sprite.
+          const PLATFORM_BY_Y: Record<string, string> = {
+            '-766px': 'FACEBOOK',
+            '-805px': 'INSTAGRAM',
+            '-753px': 'AUDIENCE_NETWORK',
+            '-818px': 'MESSENGER',
+            '-831px': 'THREADS',
+          }
+          let platformCount = 0
           const platformSet = new Set<string>()
-          const PLATFORM_NAMES = ['Facebook', 'Instagram', 'Audience Network', 'Messenger', 'Threads']
-          for (const el of card.querySelectorAll('[aria-label]')) {
-            const label = (el.getAttribute('aria-label') ?? '').trim()
-            if (PLATFORM_NAMES.includes(label)) platformSet.add(label.toUpperCase())
+          const platformLabel = Array.from(card.querySelectorAll<HTMLElement>('*')).find(
+            (e) => e.childElementCount === 0 && e.textContent?.trim() === 'Platforms',
+          )
+          const iconRow = platformLabel?.nextElementSibling as HTMLElement | null
+          if (iconRow) {
+            const icons = Array.from(iconRow.querySelectorAll<HTMLElement>('*')).filter((e) => {
+              const mi = getComputedStyle(e).maskImage
+              return Boolean(mi) && mi !== 'none'
+            })
+            platformCount = icons.length
+            for (const ic of icons) {
+              const y = getComputedStyle(ic).maskPosition.split(' ')[1] ?? ''
+              const name = PLATFORM_BY_Y[y]
+              if (name) platformSet.add(name)
+            }
           }
           const platforms = Array.from(platformSet)
+
+          // Media is blocked to dodge FB's ad-blocker detector, so videos
+          // render the placeholder "Sorry, we're having trouble playing this
+          // video." — junk that must never leak into body/caption/samples.
+          const VIDEO_ERR = /trouble (with )?playing this video/i
 
           // ── Creative body ──────────────────────────────────────────────
           let body: string | undefined
@@ -361,7 +389,7 @@ export const extractAdCards = async (options: {
             '[data-testid="ad_library_main_headline"]',
           ]) {
             const t = (card.querySelector(sel) as HTMLElement)?.innerText?.trim()
-            if (t && t.length > 10) { body = t; break }
+            if (t && t.length > 10 && !VIDEO_ERR.test(t)) { body = t; break }
           }
 
           // Fallback: longest dir='auto' text that isn't metadata
@@ -376,6 +404,7 @@ export const extractAdCards = async (options: {
                 t.length > 15 &&
                 !t.includes('Library ID') &&
                 !t.includes('Started running') &&
+                !VIDEO_ERR.test(t) &&
                 t !== 'Sponsored'
               ) {
                 best = t
@@ -400,8 +429,8 @@ export const extractAdCards = async (options: {
           const video = card.querySelector<HTMLVideoElement>('video')
           const videoUrl = video?.src
 
-          const captionEl = card.querySelector('[data-testid="ad_library_preview_caption"]')
-          const caption = (captionEl as HTMLElement)?.innerText?.trim()
+          const captionRaw = (card.querySelector('[data-testid="ad_library_preview_caption"]') as HTMLElement)?.innerText?.trim()
+          const caption = captionRaw && !VIDEO_ERR.test(captionRaw) ? captionRaw : undefined
 
           // ── Landing domains (outbound destination) ─────────────────────
           // Prefer real outbound links from the card; Meta wraps them in
@@ -463,6 +492,7 @@ export const extractAdCards = async (options: {
             startDate: startDate || undefined,
             endDate: endDate || undefined,
             platforms,
+            platformCount,
             landingDomains,
             creative,
             impressions: impressions || undefined,

@@ -117,6 +117,7 @@ const setupPage = async (page: Page): Promise<void> => {
 const scrapeOneKeyword = async (options: {
   context: BrowserContext
   job: ScrapeJob
+  url?: string
   timeoutMs: number
   scrollDelayMs: number
   onProgress?: ProgressCallback
@@ -125,8 +126,11 @@ const scrapeOneKeyword = async (options: {
   const page: Page = await options.context.newPage()
   await setupPage(page)
 
-  const url = buildMetaAdUrl({ job: options.job })
-  options.onProgress?.(`[${options.job.keyword}] Navigating...`)
+  // url may be overridden (e.g. a view_all_page_id page view); default to the
+  // keyword search URL. label keeps progress messages readable for page views.
+  const url = options.url ?? buildMetaAdUrl({ job: options.job })
+  const label = options.job.keyword || 'page'
+  options.onProgress?.(`[${label}] Navigating...`)
 
   try {
     // domcontentloaded fires once HTML is parsed; networkidle then lets
@@ -152,7 +156,7 @@ const scrapeOneKeyword = async (options: {
     // Wait for actual ad content — "Library ID" appears in every ad card.
     // The predicate must be null-safe: document.body is transiently null
     // during any SPA navigation Facebook triggers after initial load.
-    options.onProgress?.(`[${options.job.keyword}] Waiting for ads to render...`)
+    options.onProgress?.(`[${label}] Waiting for ads to render...`)
     try {
       await page.waitForFunction(
         () => !!document.body && document.body.innerText.includes('Library ID'),
@@ -174,12 +178,12 @@ const scrapeOneKeyword = async (options: {
       ).catch(() => false)
 
       if (noResults) {
-        options.onProgress?.(`[${options.job.keyword}] No results found`)
+        options.onProgress?.(`[${label}] No results found`)
         await page.close()
         return { job: options.job, ads: [], totalFound: 0, durationMs: Date.now() - startTime }
       }
 
-      options.onProgress?.(`[${options.job.keyword}] Ad content did not load (login required?)`)
+      options.onProgress?.(`[${label}] Ad content did not load (login required?)`)
       await page.close()
       return {
         job: options.job,
@@ -192,7 +196,7 @@ const scrapeOneKeyword = async (options: {
 
     // Mark initial visible cards
     const initialCards = await findAndMarkAdCards({ page })
-    options.onProgress?.(`[${options.job.keyword}] ${initialCards} initial cards found`)
+    options.onProgress?.(`[${label}] ${initialCards} initial cards found`)
 
     if (initialCards === 0) {
       await page.close()
@@ -203,13 +207,13 @@ const scrapeOneKeyword = async (options: {
     await waitForHydration({ page, timeout: 10_000 })
 
     // Scroll and load more, re-marking after each scroll
-    options.onProgress?.(`[${options.job.keyword}] Scrolling and collecting...`)
+    options.onProgress?.(`[${label}] Scrolling and collecting...`)
     const totalCards = await scrollAndCollect({
       page,
       maxAds: options.job.maxAds,
       scrollDelayMs: options.scrollDelayMs,
       onProgress: (count) =>
-        options.onProgress?.(`[${options.job.keyword}] ${count} ads loaded...`),
+        options.onProgress?.(`[${label}] ${count} ads loaded...`),
       onScroll: async () => { await findAndMarkAdCards({ page }) },
     })
 
@@ -219,13 +223,13 @@ const scrapeOneKeyword = async (options: {
     }
 
     // Expand "See ad details" on all cards, then re-mark in case DOM shifted
-    options.onProgress?.(`[${options.job.keyword}] Expanding ad details...`)
+    options.onProgress?.(`[${label}] Expanding ad details...`)
     await expandAdDetails({ page })
     await findAndMarkAdCards({ page })
 
     // Extract all cards in one evaluate pass
     const extractCount = Math.min(totalCards, options.job.maxAds)
-    options.onProgress?.(`[${options.job.keyword}] Extracting ${extractCount} ads...`)
+    options.onProgress?.(`[${label}] Extracting ${extractCount} ads...`)
 
     const ads = await extractAdCards({
       page,
@@ -235,13 +239,13 @@ const scrapeOneKeyword = async (options: {
     })
 
     await page.close()
-    options.onProgress?.(`[${options.job.keyword}] Done — ${ads.length} ads extracted`)
+    options.onProgress?.(`[${label}] Done — ${ads.length} ads extracted`)
 
     return { job: options.job, ads, totalFound: totalCards, durationMs: Date.now() - startTime }
   } catch (err) {
     await page.close().catch(() => {})
     const errorMsg = err instanceof Error ? err.message : String(err)
-    options.onProgress?.(`[${options.job.keyword}] ERROR: ${errorMsg}`)
+    options.onProgress?.(`[${label}] ERROR: ${errorMsg}`)
     return {
       job: options.job,
       ads: [],
@@ -249,6 +253,58 @@ const scrapeOneKeyword = async (options: {
       durationMs: Date.now() - startTime,
       error: errorMsg,
     }
+  }
+}
+
+/**
+ * Scrape a single Ad Library view (keyword search OR a view_all_page_id page)
+ * with its own browser + context lifecycle. Used by the MCP tools, which make
+ * one scrape per call rather than a batch.
+ *
+ * @param options.url - Fully-qualified Ad Library URL to scrape
+ * @param options.keyword - Keyword for stamping ads ('' for page views)
+ * @param options.country - ISO-2 country
+ * @param options.maxAds - Cap on ad cards to collect
+ * @param options.activeStatus - active | all | inactive
+ * @returns A {@link ScrapeResult}
+ */
+export const scrapeSingle = async (options: {
+  url: string
+  keyword: string
+  country: string
+  maxAds: number
+  activeStatus?: ScrapeJob['activeStatus']
+  adType?: ScrapeJob['adType']
+  headless?: boolean
+  timeoutMs?: number
+  scrollDelayMs?: number
+  onProgress?: ProgressCallback
+}): Promise<ScrapeResult> => {
+  const job: ScrapeJob = {
+    keyword: options.keyword,
+    country: options.country,
+    adType: options.adType ?? 'all',
+    activeStatus: options.activeStatus ?? 'active',
+    maxAds: options.maxAds,
+  }
+
+  const browser: Browser = await createBrowser({ headless: options.headless ?? true })
+  try {
+    const context = await createContext({ browser })
+    try {
+      return await scrapeOneKeyword({
+        context,
+        job,
+        url: options.url,
+        timeoutMs: options.timeoutMs ?? DEFAULTS.timeoutMs,
+        scrollDelayMs: options.scrollDelayMs ?? DEFAULTS.scrollDelayMs,
+        onProgress: options.onProgress,
+      })
+    } finally {
+      await context.close().catch(() => {})
+    }
+  } finally {
+    await browser.close().catch(() => {})
   }
 }
 

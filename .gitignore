@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.env
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+node_modules/
+.next/
+*.db
+*.sqlite3
+.DS_Store
+
+# Meta Ads Library scraper outputs
+leads-ai-mcp/outputs/*.json

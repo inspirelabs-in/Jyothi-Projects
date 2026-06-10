@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.js",
+    "start": "tsx src/mcp/server-http.ts",
+    "dev": "tsx watch src/mcp/server-http.ts",
+    "mcp": "tsx src/mcp/server.ts",
     "build": "tsc",
     "meta-ads": "tsx src/meta-ads.ts --output outputs",
     "meta-ads:headed": "tsx src/meta-ads.ts --headed --output outputs",
@@ -19,6 +21,7 @@
     "playwright": "^1.60.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^25.9.2",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3"
